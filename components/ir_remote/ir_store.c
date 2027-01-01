@@ -48,6 +48,20 @@ static esp_err_t acquire(void) {
     return xSemaphoreTake(mutex, portMAX_DELAY) == pdTRUE ? ESP_OK : ESP_FAIL;
 }
 static void release(void) { xSemaphoreGive(mutex); }
+/* Validate flash data before exposing it to string functions or the IR worker. */
+static bool valid_records(const ir_store_blob_t *blob) {
+    for (size_t i = 0; i < blob->count; ++i) {
+        const ir_saved_command_t *c = &blob->commands[i];
+        if (!memchr(c->id, '\0', sizeof(c->id)) || !valid_id(c->id) ||
+            c->protocol != IR_PROTOCOL_AEHA || !c->size ||
+            c->size > IR_AEHA_MAX_BYTES || !c->repeats ||
+            c->repeats > 10 || c->delay_ms > 5000) return false;
+        for (size_t j = 0; j < i; ++j)
+            if (strcmp(c->id, blob->commands[j].id) == 0) return false;
+    }
+    return true;
+}
+
 static esp_err_t read_blob(nvs_handle_t handle) {
     memset(&scratch, 0, sizeof(scratch));
     size_t length = sizeof(scratch);
@@ -59,7 +73,8 @@ static esp_err_t read_blob(nvs_handle_t handle) {
     }
     if (err != ESP_OK) return err;
     if (length != sizeof(scratch) || scratch.magic != IR_STORE_MAGIC ||
-        scratch.version != IR_STORE_VERSION || scratch.count > IR_STORE_MAX_COMMANDS) {
+        scratch.version != IR_STORE_VERSION || scratch.count > IR_STORE_MAX_COMMANDS ||
+        !valid_records(&scratch)) {
         ESP_LOGE(TAG, "Incompatible IR command storage format");
         return ESP_ERR_INVALID_STATE;
     }

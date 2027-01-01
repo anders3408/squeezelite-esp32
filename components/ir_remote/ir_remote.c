@@ -72,9 +72,9 @@ static void ir_worker(void *arg) {
             continue;
         }
         for (unsigned i = 0; i < job.repeats; ++i) {
-            ESP_LOGI(TAG, "Sending AEHA: address=0x%04X, items=%u, repeat=%u/%u", job.address, (unsigned)count, i + 1, job.repeats);
+            ESP_LOGD(TAG, "Sending AEHA: address=0x%04X, items=%u, repeat=%u/%u", job.address, (unsigned)count, i + 1, job.repeats);
             esp_err_t err = rmt_write_items((rmt_channel_t)tx_channel, tx_items, count, true);
-            ESP_LOGI(TAG, "RMT transmission result: %s", esp_err_to_name(err));
+            ESP_LOGD(TAG, "RMT transmission result: %s", esp_err_to_name(err));
             if (err != ESP_OK) {
                 ESP_LOGE(TAG, "RMT send failed: %s", esp_err_to_name(err));
                 break;
