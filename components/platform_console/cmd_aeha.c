@@ -73,6 +73,11 @@ static int cmd_aeha(int argc, char **argv) {
 }
 
 void register_aeha(void) {
+    esp_err_t init_err = ir_remote_prepare();
+    if (init_err != ESP_OK) {
+        printf("IR initialization failed: %s\n", esp_err_to_name(init_err));
+        return;
+    }
     const esp_console_cmd_t command = {
         .command = "aeha",
         .help = "Send AEHA IR: aeha <address> <hexdata> [repeats] [delay_ms]",

@@ -30,6 +30,9 @@ typedef struct {
 
 static QueueHandle_t tx_queue;
 static SemaphoreHandle_t init_mutex;
+static StaticSemaphore_t init_mutex_storage;
+/* Used only by the single IR worker, not by callers. */
+static rmt_item32_t tx_items[IR_AEHA_MAX_ITEMS];
 static int tx_channel = -1;
 
 static esp_err_t initialize_rmt(void) {
@@ -60,18 +63,17 @@ static esp_err_t initialize_rmt(void) {
 
 static void ir_worker(void *arg) {
     (void)arg;
-    rmt_item32_t items[IR_AEHA_MAX_ITEMS];
     ir_job_t job;
     while (true) {
         if (xQueueReceive(tx_queue, &job, portMAX_DELAY) != pdTRUE) continue;
-        size_t count = ir_aeha_encode(job.address, job.data, job.size, items, IR_AEHA_MAX_ITEMS);
+        size_t count = ir_aeha_encode(job.address, job.data, job.size, tx_items, IR_AEHA_MAX_ITEMS);
         if (!count) {
             ESP_LOGE(TAG, "Failed to encode AEHA job");
             continue;
         }
         for (unsigned i = 0; i < job.repeats; ++i) {
             ESP_LOGI(TAG, "Sending AEHA: address=0x%04X, items=%u, repeat=%u/%u", job.address, (unsigned)count, i + 1, job.repeats);
-            esp_err_t err = rmt_write_items((rmt_channel_t)tx_channel, items, count, true);
+            esp_err_t err = rmt_write_items((rmt_channel_t)tx_channel, tx_items, count, true);
             ESP_LOGI(TAG, "RMT transmission result: %s", esp_err_to_name(err));
             if (err != ESP_OK) {
                 ESP_LOGE(TAG, "RMT send failed: %s", esp_err_to_name(err));
@@ -85,13 +87,16 @@ static void ir_worker(void *arg) {
     }
 }
 
-/* Initialized once at console registration, before any callers can enqueue. */
+/* Called once when the console registers commands, before concurrent callers exist.
+ * This does not initialize RMT or create the worker until the first IR send.
+ */
+esp_err_t ir_remote_prepare(void) {
+    if (!init_mutex) init_mutex = xSemaphoreCreateMutexStatic(&init_mutex_storage);
+    return init_mutex ? ESP_OK : ESP_ERR_NO_MEM;
+}
+
 esp_err_t ir_remote_init(void) {
-    if (tx_queue) return ESP_OK;
-    if (!init_mutex) {
-        init_mutex = xSemaphoreCreateMutex();
-        if (!init_mutex) return ESP_ERR_NO_MEM;
-    }
+    if (!init_mutex) return ESP_ERR_INVALID_STATE;
     if (xSemaphoreTake(init_mutex, portMAX_DELAY) != pdTRUE) return ESP_FAIL;
     esp_err_t err = ESP_OK;
     if (!tx_queue) {
@@ -100,6 +105,7 @@ esp_err_t ir_remote_init(void) {
             QueueHandle_t queue = xQueueCreate(IR_TX_QUEUE_LENGTH, sizeof(ir_job_t));
             if (!queue) err = ESP_ERR_NO_MEM;
             else {
+                /* Worker starts with a valid queue; the lock serializes init. */
                 tx_queue = queue;
                 if (xTaskCreate(ir_worker, "ir_tx", IR_TX_TASK_STACK, NULL,
                                 IR_TX_TASK_PRIORITY, NULL) != pdPASS) {
