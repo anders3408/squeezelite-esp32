@@ -1,5 +1,6 @@
 idf_component_register( SRCS 
 							cmd_aeha.c
+							cmd_ir.c
 							cmd_i2ctools.c
 							cmd_nvs.c
 							cmd_ota.c

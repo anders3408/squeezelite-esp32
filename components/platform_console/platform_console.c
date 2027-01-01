@@ -38,6 +38,7 @@ static const char * TAG = "console";
 extern bool bypass_network_manager;
 extern void register_squeezelite();
 extern void register_aeha();
+extern void register_ir();
 
 static EXT_RAM_ATTR QueueHandle_t uart_queue;
 static EXT_RAM_ATTR struct {
@@ -360,6 +361,7 @@ void console_start() {
 	MEMTRACE_PRINT_DELTA_MESSAGE("Registering system commands");
 	register_system();
 	register_aeha();
+	register_ir();
 	MEMTRACE_PRINT_DELTA_MESSAGE("Registering config commands");
 	register_config_cmd();
 	MEMTRACE_PRINT_DELTA_MESSAGE("Registering nvs commands");
