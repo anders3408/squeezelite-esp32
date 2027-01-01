@@ -1,4 +1,4 @@
-/* Named persistent AEHA commands. MIT License. */
+/* Named persistent AEHA commands, ESP-IDF 4.4.x, MIT License. */
 #include <errno.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -11,9 +11,9 @@
 #include "ir_remote_init.h"
 #include "ir_store.h"
 
-/* Store initialization is intentionally done at command registration,
- * not lazily inside a FreeRTOS critical section. */
+/* Additional API implemented in ir_store.c; existing header/API unchanged. */
 extern esp_err_t ir_store_init(void);
+extern esp_err_t ir_store_put_with_result(const ir_saved_command_t *command, int *outcome);
 
 static bool number(const char *s, unsigned long max, unsigned long *value) {
     if (!s || !*s || *s == '-' || *s == '+') return false;
@@ -43,6 +43,16 @@ static bool hex_data(const char *s, uint8_t *bytes, uint8_t *size) {
     *size = (uint8_t)(len / 2);
     return true;
 }
+static bool valid_id(const char *id) {
+    if (!id) return false;
+    size_t n = strnlen(id, IR_STORE_ID_LENGTH + 2);
+    if (!n || n > IR_STORE_ID_LENGTH) return false;
+    for (size_t i = 0; i < n; ++i) {
+        char c = id[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) return false;
+    }
+    return true;
+}
 static void show(const ir_saved_command_t *c) {
     printf("%s %s 0x%04X ", c->id,
            c->protocol == IR_PROTOCOL_AEHA ? "aeha" : "unknown", c->address);
@@ -53,12 +63,8 @@ static int command(int argc, char **argv) {
     if (argc < 2) goto usage;
     esp_err_t err = ESP_OK;
     if (!strcmp(argv[1], "list") && argc == 2) {
-        /* Large array belongs on heap, never on the small console task stack. */
         ir_saved_command_t *items = calloc(IR_STORE_MAX_COMMANDS, sizeof(*items));
-        if (!items) {
-            printf("IR list: out of memory\n");
-            return 1;
-        }
+        if (!items) { printf("IR list: out of memory\n"); return 1; }
         size_t count = 0;
         err = ir_store_list(items, IR_STORE_MAX_COMMANDS, &count);
         if (err == ESP_OK) {
@@ -67,13 +73,16 @@ static int command(int argc, char **argv) {
         }
         free(items);
     } else if (!strcmp(argv[1], "show") && argc == 3) {
+        if (!valid_id(argv[2])) { printf("Invalid command ID\n"); return 1; }
         ir_saved_command_t c;
         err = ir_store_get(argv[2], &c);
         if (err == ESP_OK) show(&c);
     } else if (!strcmp(argv[1], "delete") && argc == 3) {
+        if (!valid_id(argv[2])) { printf("Invalid command ID\n"); return 1; }
         err = ir_store_delete(argv[2]);
         if (err == ESP_OK) printf("Deleted %s\n", argv[2]);
     } else if (!strcmp(argv[1], "send") && argc == 3) {
+        if (!valid_id(argv[2])) { printf("Invalid command ID\n"); return 1; }
         ir_saved_command_t c;
         err = ir_store_get(argv[2], &c);
         if (err == ESP_OK && c.protocol != IR_PROTOCOL_AEHA) err = ESP_ERR_NOT_SUPPORTED;
@@ -81,11 +90,9 @@ static int command(int argc, char **argv) {
         if (err == ESP_OK) err = ir_remote_send_aeha(c.address, c.data, c.size, c.repeats, c.delay_ms);
         if (err == ESP_OK) printf("Queued %s\n", argv[2]);
     } else if (!strcmp(argv[1], "add") && argc == 8) {
-        /* ir add <id> <protocol> <address> <hexdata> <repeats> <delay_ms> */
         ir_saved_command_t c = {0};
-        size_t n = strlen(argv[2]);
         unsigned long address, repeats, delay;
-        if (n > IR_STORE_ID_LENGTH || !n) goto usage;
+        if (!valid_id(argv[2])) { printf("Invalid ID (use a-z, 0-9, underscore; max 31)\n"); return 1; }
         if (strcmp(argv[3], "aeha") != 0) {
             printf("Unsupported protocol '%s'. Currently supported: aeha.\n", argv[3]);
             return 1;
@@ -94,13 +101,21 @@ static int command(int argc, char **argv) {
         if (!number(argv[4], 65535, &address) ||
             !hex_data(argv[5], c.data, &c.size) ||
             !number(argv[6], 10, &repeats) || !repeats ||
-            !number(argv[7], 5000, &delay)) goto usage;
-        memcpy(c.id, argv[2], n);
+            !number(argv[7], 5000, &delay)) {
+            printf("Invalid AEHA parameters: address 0..65535, even-length hex data (1..35 bytes), repeats 1..10, delay 0..5000 ms\n");
+            return 1;
+        }
+        strcpy(c.id, argv[2]);
         c.address = (uint16_t)address;
         c.repeats = (uint8_t)repeats;
         c.delay_ms = (uint16_t)delay;
-        err = ir_store_put(&c);
-        if (err == ESP_OK) { printf("Saved "); show(&c); }
+        int outcome = -1;
+        err = ir_store_put_with_result(&c, &outcome);
+        if (err == ESP_OK) {
+            const char *status = outcome == 0 ? "Created" : outcome == 1 ? "Updated" : "Unchanged";
+            printf("%s %s%s\n", status, c.id, outcome == 2 ? " (no flash write)" : "");
+            show(&c);
+        }
     } else goto usage;
     if (err != ESP_OK) {
         printf("IR command failed: %s\n", esp_err_to_name(err));
@@ -119,10 +134,7 @@ usage:
 }
 void register_ir(void) {
     esp_err_t err = ir_store_init();
-    if (err != ESP_OK) {
-        printf("IR storage initialization failed: %s\n", esp_err_to_name(err));
-        return;
-    }
+    if (err != ESP_OK) { printf("IR storage initialization failed: %s\n", esp_err_to_name(err)); return; }
     const esp_console_cmd_t cmd = {
         .command = "ir", .help = "Manage persistent IR commands (ir list/add/send/show/delete)",
         .hint = NULL, .func = command,
